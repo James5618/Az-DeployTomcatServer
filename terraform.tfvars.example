@@ -1,0 +1,43 @@
+resource_group_name   = "1-86c6b455-playground-sandbox"
+create_resource_group = false
+
+# --- Authentication (using az login, leave null) ---
+subscription_id = "28e1e42a-4438-4c30-9a5f-7d7b488fd883"
+tenant_id       = null
+client_id       = null
+client_secret   = null
+
+location            = "West US"
+vm_name             = "tomcat-webapp-vm"
+vm_size             = "Standard_B2s"
+admin_username      = "azureuser"
+ssh_public_key_path = "~/.ssh/id_rsa.pub"
+tomcat_version      = "9"
+java_package        = "java-21-openjdk"
+
+# Optional PostgreSQL integration for Tomcat
+enable_postgres_integration = false
+postgres_host               = ""
+postgres_port               = 5432
+postgres_database           = ""
+postgres_username           = ""
+postgres_password           = ""
+postgres_sslmode            = "require"
+postgres_jdbc_version       = "42.7.4"
+
+# Optional Oracle integration for Tomcat
+enable_oracle_integration = false
+oracle_host               = ""
+oracle_port               = 1521
+oracle_service_name       = ""
+oracle_username           = ""
+oracle_password           = ""
+oracle_jdbc_version       = "23.4.0.24.05"
+
+# Restrict SSH access to your IP (recommended)
+# allowed_ssh_cidr = "YOUR_IP/32"
+
+tags = {
+  Environment = "Development"
+  Application = "Tomcat-WebApp"
+}

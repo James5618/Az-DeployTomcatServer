@@ -1,0 +1,137 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+
+packages:
+  - ${java_package}
+  - ${java_package}-devel
+  - httpd
+  - mod_ssl
+  - firewalld
+
+write_files:
+  # Tomcat systemd service unit
+  - path: /etc/systemd/system/tomcat.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Apache Tomcat Web Application Container
+      After=network.target
+
+      [Service]
+      Type=forking
+
+      Environment=JAVA_HOME=/usr/lib/jvm/jre
+      Environment=CATALINA_PID=/opt/tomcat/temp/tomcat.pid
+      Environment=CATALINA_HOME=/opt/tomcat
+      Environment=CATALINA_BASE=/opt/tomcat
+      Environment='CATALINA_OPTS=-Xms512M -Xmx1024M -server -XX:+UseParallelGC'
+
+      ExecStart=/opt/tomcat/bin/startup.sh
+      ExecStop=/opt/tomcat/bin/shutdown.sh
+
+      User=tomcat
+      Group=tomcat
+      UMask=0007
+      RestartSec=10
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+
+  # httpd reverse proxy configuration for Tomcat
+  - path: /etc/httpd/conf.d/tomcat-proxy.conf
+    permissions: "0644"
+    content: |
+      <VirtualHost *:80>
+          ServerName localhost
+
+          ProxyRequests Off
+          ProxyPreserveHost On
+
+          <Proxy *>
+              Require all granted
+          </Proxy>
+
+          ProxyPass / http://127.0.0.1:8080/
+          ProxyPassReverse / http://127.0.0.1:8080/
+
+          ErrorLog /var/log/httpd/tomcat-proxy-error.log
+          CustomLog /var/log/httpd/tomcat-proxy-access.log combined
+      </VirtualHost>
+
+  # Tomcat environment variables, including optional database settings
+  - path: /opt/tomcat/bin/setenv.sh
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      if [ "${enable_oracle_integration}" = "true" ]; then
+        export DB_ENABLED=true
+        export DB_VENDOR=oracle
+        export DB_HOST="${oracle_host}"
+        export DB_PORT="${oracle_port}"
+        export DB_NAME="${oracle_service_name}"
+        export DB_USERNAME="${oracle_username}"
+        export DB_PASSWORD="${oracle_password}"
+      elif [ "${enable_postgres_integration}" = "true" ]; then
+        export DB_ENABLED=true
+        export DB_VENDOR=postgres
+        export DB_HOST="${postgres_host}"
+        export DB_PORT="${postgres_port}"
+        export DB_NAME="${postgres_database}"
+        export DB_USERNAME="${postgres_username}"
+        export DB_PASSWORD="${postgres_password}"
+        export DB_SSLMODE="${postgres_sslmode}"
+      else
+        export DB_ENABLED=false
+      fi
+
+runcmd:
+  # Create tomcat user
+  - useradd -r -m -U -d /opt/tomcat -s /bin/false tomcat
+
+  # Download and install Tomcat ${tomcat_version}
+  - |
+    TOMCAT_MAJOR=${tomcat_version}
+    TOMCAT_URL=$(curl -sL "https://dlcdn.apache.org/tomcat/tomcat-$${TOMCAT_MAJOR}/" | grep -oP 'v\K[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1)
+    if [ -z "$TOMCAT_URL" ]; then
+      TOMCAT_URL="9.0.102"
+    fi
+    curl -sL "https://dlcdn.apache.org/tomcat/tomcat-$${TOMCAT_MAJOR}/v$${TOMCAT_URL}/bin/apache-tomcat-$${TOMCAT_URL}.tar.gz" -o /tmp/tomcat.tar.gz
+    mkdir -p /opt/tomcat
+    tar xzf /tmp/tomcat.tar.gz -C /opt/tomcat --strip-components=1
+    rm -f /tmp/tomcat.tar.gz
+
+  # Set permissions
+  - chown -R tomcat:tomcat /opt/tomcat
+  - chmod -R u+x /opt/tomcat/bin
+
+  # Install the JDBC driver for the selected database integration
+  - |
+    if [ "${enable_oracle_integration}" = "true" ]; then
+      curl -sL "https://repo1.maven.org/maven2/com/oracle/database/jdbc/ojdbc11/${oracle_jdbc_version}/ojdbc11-${oracle_jdbc_version}.jar" -o "/opt/tomcat/lib/ojdbc11-${oracle_jdbc_version}.jar"
+      chown tomcat:tomcat "/opt/tomcat/lib/ojdbc11-${oracle_jdbc_version}.jar"
+      chmod 0644 "/opt/tomcat/lib/ojdbc11-${oracle_jdbc_version}.jar"
+    elif [ "${enable_postgres_integration}" = "true" ]; then
+      curl -sL "https://jdbc.postgresql.org/download/postgresql-${postgres_jdbc_version}.jar" -o "/opt/tomcat/lib/postgresql-${postgres_jdbc_version}.jar"
+      chown tomcat:tomcat "/opt/tomcat/lib/postgresql-${postgres_jdbc_version}.jar"
+      chmod 0644 "/opt/tomcat/lib/postgresql-${postgres_jdbc_version}.jar"
+    fi
+
+  # Remove default webapps except ROOT and manager
+  - rm -rf /opt/tomcat/webapps/docs /opt/tomcat/webapps/examples /opt/tomcat/webapps/host-manager
+
+  # Configure SELinux for httpd proxy
+  - setsebool -P httpd_can_network_connect 1
+
+  # Enable and start firewalld
+  - systemctl enable --now firewalld
+  - firewall-cmd --permanent --add-service=http
+  - firewall-cmd --permanent --add-service=https
+  - firewall-cmd --permanent --add-service=ssh
+  - firewall-cmd --reload
+
+  # Reload systemd, enable and start services
+  - systemctl daemon-reload
+  - systemctl enable --now tomcat
+  - systemctl enable --now httpd
